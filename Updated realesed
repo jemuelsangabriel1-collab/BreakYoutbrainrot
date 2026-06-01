@@ -1,0 +1,499 @@
+-- JemuelGui — BONE BREAKING SIMULATOR ENGINE (RELEASE 81.00)
+local CoreGui = game:GetService("CoreGui")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local Players = game:GetService("Players")
+local SoundService = game:GetService("SoundService")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local LocalPlayer = Players.LocalPlayer
+local CurrentCamera = Workspace.CurrentCamera
+
+-- Dynamic Execution Parent Resolver (Guarantees rendering on mobile loadstring setups)
+local TargetScreenDisplay = nil
+local success, err = pcall(function()
+    if CoreGui and typeof(CoreGui) == "Instance" then
+        TargetScreenDisplay = CoreGui
+    end
+end)
+if not success or not TargetScreenDisplay then
+    TargetScreenDisplay = LocalPlayer:WaitForChild("PlayerGui", 5)
+end
+
+-- Environment Cleanse Guard
+local function PurgeOldInstances()
+    pcall(function()
+        if TargetScreenDisplay:FindFirstChild("JemuelCustomHub") then TargetScreenDisplay:FindFirstChild("JemuelCustomHub"):Destroy() end
+        if TargetScreenDisplay:FindFirstChild("JemuelGateGui") then TargetScreenDisplay:FindFirstChild("JemuelGateGui"):Destroy() end
+        if TargetScreenDisplay:FindFirstChild("JemuelToggleEngine") then TargetScreenDisplay:FindFirstChild("JemuelToggleEngine"):Destroy() end
+        if Workspace:FindFirstChild("JemuelESPFolder") then Workspace:FindFirstChild("JemuelESPFolder"):Destroy() end
+    end)
+end
+PurgeOldInstances()
+task.wait(0.1)
+
+-- Theme Configuration Profile
+local Palette = {
+    MainBg = Color3.fromRGB(15, 15, 18),         
+    PanelBg = Color3.fromRGB(24, 24, 28),        
+    ButtonBg = Color3.fromRGB(34, 34, 40),       
+    NeonCyan = Color3.fromRGB(0, 243, 255),      
+    TextLight = Color3.fromRGB(255, 255, 255),    
+    TextMuted = Color3.fromRGB(130, 130, 145),   
+    SuccessGreen = Color3.fromRGB(0, 255, 140),  
+    ErrorRed = Color3.fromRGB(255, 60, 100)      
+}
+
+local NotificationCounter = 0
+local MaxNotifications = 2
+
+-- Global Variable Structs
+local SystemSettings = {
+    ESPEnabled = false,
+    Boxes = false,
+    Tracers = false,
+    InfiniteJump = false,
+    
+    -- Simulator Specific Settings
+    AutoFall = false,
+    AutoUpgrade = false,
+    AutoClaimChest = false,
+    VelocityBoost = false,
+    BoostForce = 50
+}
+
+local ESPFolder = Instance.new("Folder", Workspace)
+ESPFolder.Name = "JemuelESPFolder"
+
+local AudioEngine = Instance.new("Sound")
+AudioEngine.Name = "GateDing"
+AudioEngine.SoundId = "rbxassetid://9114223190"
+AudioEngine.Volume = 0.8
+AudioEngine.Parent = SoundService
+
+local function MakeDraggable(dragPart, targetFrame)
+    local dragging, dragInput, dragStart, startPos
+    dragPart.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = targetFrame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    dragPart.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if input == dragInput and dragging then
+            local delta = input.Position - dragStart
+            targetFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+end
+
+local function CreatePopupNote(title, description)
+    if NotificationCounter >= MaxNotifications then return end
+    NotificationCounter = NotificationCounter + 1
+    task.spawn(function()
+        local NoteGui = Instance.new("ScreenGui", TargetScreenDisplay)
+        NoteGui.ResetOnSpawn = false
+        local Frame = Instance.new("Frame", NoteGui)
+        Frame.Size = UDim2.new(0, 280, 0, 70)
+        Frame.Position = UDim2.new(1, 300, 0, 40)
+        Frame.BackgroundColor3 = Palette.MainBg
+        Instance.new("UICorner", Frame).CornerRadius = UDim.new(0, 8)
+        local Stroke = Instance.new("UIStroke", Frame)
+        Stroke.Color = Palette.NeonCyan
+        Stroke.Thickness = 1.5
+
+        local Tl = Instance.new("TextLabel", Frame)
+        Tl.Size = UDim2.new(1, -20, 0, 22)
+        Tl.Position = UDim2.new(0, 10, 0, 6)
+        Tl.BackgroundTransparency = 1
+        Tl.Text = title
+        Tl.TextColor3 = Palette.NeonCyan
+        Tl.Font = Enum.Font.GothamBold
+        Tl.TextSize = 13
+
+        local Dc = Instance.new("TextLabel", Frame)
+        Dc.Size = UDim2.new(1, -20, 0, 35)
+        Dc.Position = UDim2.new(0, 10, 0, 28)
+        Dc.BackgroundTransparency = 1
+        Dc.Text = description
+        Dc.TextColor3 = Palette.TextLight
+        Dc.Font = Enum.Font.GothamMedium
+        Dc.TextSize = 11
+        Dc.TextWrapped = true
+
+        TweenService:Create(Frame, TweenInfo.new(0.4, Enum.EasingStyle.Back), {Position = UDim2.new(1, -300, 0, 40)}):Play()
+        task.wait(3)
+        TweenService:Create(Frame, TweenInfo.new(0.3), {Position = UDim2.new(1, 300, 0, 40)}):Play()
+        task.wait(0.3)
+        NoteGui:Destroy()
+    end)
+end
+
+----------------------------------------------------------------
+-- CORE AUTOMATION LOOPS (RAGDOLL / FALL DAMAGE ENGINE)
+----------------------------------------------------------------
+
+-- Auto Fall / Run Reset Handler
+task.spawn(function()
+    while task.wait(1) do
+        if SystemSettings.AutoFall then
+            pcall(function()
+                local remote = ReplicatedStorage:FindFirstChild("EndRun") or ReplicatedStorage:FindFirstChild("ResetRun") or ReplicatedStorage:FindFirstChild("StartRun")
+                if remote and remote:IsA("RemoteEvent") then
+                    remote:FireServer()
+                else
+                    local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+                    if playerGui then
+                        for _, v in ipairs(playerGui:GetDescendants()) do
+                            if v:IsA("TextButton") and (v.Name:lower():find("end") or v.Text:lower():find("run") or v.Text:lower():find("start")) then
+                                firesignal(v.MouseButton1Click)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- Velocity Booster (Pushes player down hard to maximize impacts)
+RunService.Heartbeat:Connect(function()
+    if SystemSettings.VelocityBoost then
+        pcall(function()
+            local character = LocalPlayer.Character
+            local hrp = character and character:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                hrp.AssemblyLinearVelocity = hrp.AssemblyLinearVelocity + Vector3.new(0, -SystemSettings.BoostForce / 5, -SystemSettings.BoostForce / 10)
+            end
+        end)
+    end
+end)
+
+-- Auto Buy Upgrade System
+task.spawn(function()
+    while task.wait(2) do
+        if SystemSettings.AutoUpgrade then
+            pcall(function()
+                local buyRemote = ReplicatedStorage:FindFirstChild("BuyUpgrade") or ReplicatedStorage:FindFirstChild("Upgrade")
+                if buyRemote and buyRemote:IsA("RemoteEvent") then
+                    buyRemote:FireServer("Bones")
+                    buyRemote:FireServer("Multiplier")
+                else
+                    for _, pad in ipairs(Workspace:GetDescendants()) do
+                        if pad:IsA("Part") and pad.Name:lower():find("upgrade") then
+                            local character = LocalPlayer.Character
+                            if character and character:FindFirstChild("HumanoidRootPart") then
+                                firetouchinterest(character.HumanoidRootPart, pad, 0)
+                                firetouchinterest(character.HumanoidRootPart, pad, 1)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- Auto Claim Chest Rewards
+task.spawn(function()
+    while task.wait(5) do
+        if SystemSettings.AutoClaimChest then
+            pcall(function()
+                local chestRemote = ReplicatedStorage:FindFirstChild("ClaimChest") or ReplicatedStorage:FindFirstChild("DailyReward")
+                if chestRemote and chestRemote:IsA("RemoteEvent") then
+                    chestRemote:FireServer()
+                end
+            end)
+        end
+    end
+end)
+
+-- Infinite Jump Hook
+UserInputService.JumpRequest:Connect(function()
+    if SystemSettings.InfiniteJump then
+        local character = LocalPlayer.Character
+        if character then
+            local humanoid = character:FindFirstChildOfClass("Humanoid")
+            if humanoid then
+                humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+            end
+        end
+    end
+end)
+
+----------------------------------------------------------------
+-- VISUAL TELEMETRY MODULES
+----------------------------------------------------------------
+local function CleanPlayerESP(player)
+    local storageName = player.Name .. "_ESP"
+    local oldStorage = ESPFolder:FindFirstChild(storageName)
+    if oldStorage then oldStorage:Destroy() end
+end
+
+local function ApplyHighlightESP(player)
+    CleanPlayerESP(player)
+    if not SystemSettings.ESPEnabled or player == LocalPlayer then return end
+
+    local character = player.Character
+    if not character then return end
+
+    local storage = Instance.new("Folder", ESPFolder)
+    storage.Name = player.Name .. "_ESP"
+
+    local highlight = Instance.new("Highlight", storage)
+    highlight.Name = "BodyChassis"
+    highlight.Adornee = character
+    highlight.OutlineColor = Palette.TextLight
+    highlight.FillTransparency = SystemSettings.Boxes and 0.4 or 1
+    highlight.OutlineTransparency = SystemSettings.Boxes and 0 or 1
+
+    local adornmentGui = Instance.new("ScreenGui", storage)
+    adornmentGui.Name = "TrackerGui"
+
+    local tracerLine = Instance.new("Frame", adornmentGui)
+    tracerLine.AnchorPoint = Vector2.new(0.5, 1)
+    tracerLine.BorderSizePixel = 0
+    tracerLine.Visible = false
+
+    local renderHook
+    renderHook = RunService.RenderStepped:Connect(function()
+        if not character.Parent or not character:FindFirstChild("HumanoidRootPart") or not SystemSettings.ESPEnabled then
+            renderHook:Disconnect()
+            adornmentGui:Destroy()
+            return
+        end
+
+        local hrp = character.HumanoidRootPart
+        local vector, onScreen = CurrentCamera:WorldToViewportPoint(hrp.Position)
+        
+        highlight.FillColor = Palette.NeonCyan
+
+        if onScreen and SystemSettings.Tracers then
+            local startX = CurrentCamera.ViewportSize.X / 2
+            local startY = CurrentCamera.ViewportSize.Y
+            local distance = math.sqrt((vector.X - startX)^2 + (vector.Y - startY)^2)
+            local angle = math.atan2(vector.Y - startY, vector.X - startX)
+
+            tracerLine.Size = UDim2.new(0, 2, 0, distance)
+            tracerLine.Position = UDim2.new(0, startX, 0, startY)
+            tracerLine.Rotation = math.deg(angle) + 90
+            tracerLine.BackgroundColor3 = Palette.NeonCyan
+            tracerLine.Visible = true
+        else
+            tracerLine.Visible = false
+        end
+    end)
+end
+
+local function UpdateAllActiveESP()
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then ApplyHighlightESP(player) end
+    end
+end
+
+----------------------------------------------------------------
+-- SECURE AUTHORIZATION GATE
+----------------------------------------------------------------
+local GateGui = Instance.new("ScreenGui", TargetScreenDisplay)
+GateGui.Name = "JemuelGateGui"
+GateGui.ResetOnSpawn = false
+
+local GateFrame = Instance.new("Frame", GateGui)
+GateFrame.Size = UDim2.new(0, 350, 0, 210)
+GateFrame.Position = UDim2.new(0.5, -175, 0.5, -105)
+GateFrame.BackgroundColor3 = Palette.MainBg
+Instance.new("UICorner", GateFrame).CornerRadius = UDim.new(0, 10)
+local GateStroke = Instance.new("UIStroke", GateFrame)
+GateStroke.Color = Palette.NeonCyan
+
+local GateTitle = Instance.new("TextLabel", GateFrame)
+GateTitle.Size = UDim2.new(1, 0, 0, 50)
+GateTitle.BackgroundTransparency = 1
+GateTitle.Text = "⚡ JEMUEL AUTOMATION TERMINAL v81.00 ⚡"
+GateTitle.TextColor3 = Palette.NeonCyan
+GateTitle.Font = Enum.Font.GothamBold
+GateTitle.TextSize = 11
+
+local KeyInput = Instance.new("TextBox", GateFrame)
+KeyInput.Size = UDim2.new(1, -50, 0, 42)
+KeyInput.Position = UDim2.new(0, 25, 0, 70)
+KeyInput.BackgroundColor3 = Palette.PanelBg
+KeyInput.PlaceholderText = "Input Access Authorization Signature Key..."
+KeyInput.PlaceholderColor3 = Palette.TextMuted
+KeyInput.Text = ""
+KeyInput.TextColor3 = Palette.TextLight
+KeyInput.Font = Enum.Font.GothamMedium
+KeyInput.TextSize = 11
+Instance.new("UICorner", KeyInput).CornerRadius = UDim.new(0, 6)
+
+local VerifyBtn = Instance.new("TextButton", GateFrame)
+VerifyBtn.Size = UDim2.new(1, -50, 0, 42)
+VerifyBtn.Position = UDim2.new(0, 25, 0, 132)
+VerifyBtn.BackgroundColor3 = Palette.PanelBg
+VerifyBtn.Text = "EXECUTE FIXED CODE RESTRUCTURING"
+VerifyBtn.TextColor3 = Palette.NeonCyan
+VerifyBtn.Font = Enum.Font.GothamBold
+VerifyBtn.TextSize = 11
+Instance.new("UICorner", VerifyBtn).CornerRadius = UDim.new(0, 6)
+local BtnStroke = Instance.new("UIStroke", VerifyBtn)
+BtnStroke.Color = Palette.NeonCyan
+
+----------------------------------------------------------------
+-- MAIN MANAGEMENT SYSTEM PANEL
+----------------------------------------------------------------
+local function InitializeMainCustomHub()
+    local CustomHub = Instance.new("ScreenGui", TargetScreenDisplay)
+    CustomHub.Name = "JemuelCustomHub"
+    CustomHub.ResetOnSpawn = false
+
+    local MainPanel = Instance.new("Frame", CustomHub)
+    MainPanel.Size = UDim2.new(0, 600, 0, 420)
+    MainPanel.Position = UDim2.new(0.5, -300, 0.5, -210)
+    MainPanel.BackgroundColor3 = Palette.MainBg
+    Instance.new("UICorner", MainPanel).CornerRadius = UDim.new(0, 10)
+    local MainStroke = Instance.new("UIStroke", MainPanel)
+    MainStroke.Color = Palette.NeonCyan
+
+    local HeaderBar = Instance.new("Frame", MainPanel)
+    HeaderBar.Size = UDim2.new(1, 0, 0, 45)
+    HeaderBar.BackgroundColor3 = Palette.PanelBg
+    Instance.new("UICorner", HeaderBar).CornerRadius = UDim.new(0, 10)
+    
+    local HeaderBlock = Instance.new("Frame", HeaderBar)
+    HeaderBlock.Size = UDim2.new(1, 0, 0, 15)
+    HeaderBlock.Position = UDim2.new(0, 0, 1, -15)
+    HeaderBlock.BackgroundColor3 = Palette.PanelBg
+
+    local HubLabel = Instance.new("TextLabel", HeaderBar)
+    HubLabel.Size = UDim2.new(1, -20, 1, 0)
+    HubLabel.Position = UDim2.new(0, 18)
+    HubLabel.BackgroundTransparency = 1
+    HubLabel.Text = "FALL SIMULATOR RECOVERY ENGINE // v81.00"
+    HubLabel.TextColor3 = Palette.NeonCyan
+    HubLabel.Font = Enum.Font.GothamBold
+    HubLabel.TextSize = 12
+
+    MakeDraggable(HeaderBar, MainPanel)
+
+    local SideNav = Instance.new("Frame", MainPanel)
+    SideNav.Size = UDim2.new(0, 160, 1, -45)
+    SideNav.Position = UDim2.new(0, 0, 0, 45)
+    SideNav.BackgroundColor3 = Palette.PanelBg
+    
+    local BorderLine = Instance.new("Frame", SideNav)
+    BorderLine.Size = UDim2.new(0, 1, 1, 0)
+    BorderLine.Position = UDim2.new(1, -1, 0, 0)
+    BorderLine.BackgroundColor3 = Palette.ButtonBg
+
+    local TabContainer = Instance.new("Frame", MainPanel)
+    TabContainer.Size = UDim2.new(1, -175, 1, -60)
+    TabContainer.Position = UDim2.new(0, 168, 0, 52)
+    TabContainer.BackgroundTransparency = 1
+
+    local TabPages = {}
+    local CurrentTab = nil
+
+    local function CreateTab(name)
+        local Page = Instance.new("ScrollingFrame", TabContainer)
+        Page.Size = UDim2.new(1, 0, 1, 0)
+        Page.BackgroundTransparency = 1
+        Page.CanvasSize = UDim2.new(0, 0, 0, 0)
+        Page.ScrollBarThickness = 3
+        Page.ScrollBarImageColor3 = Palette.NeonCyan
+        Page.Visible = false
+
+        local Layout = Instance.new("UIListLayout", Page)
+        Layout.SortOrder = Enum.SortOrder.LayoutOrder
+        Layout.Padding = UDim.new(0, 6)
+
+        TabPages[name] = Page
+
+        local NavBtn = Instance.new("TextButton", SideNav)
+        NavBtn.Size = UDim2.new(1, -16, 0, 32)
+        NavBtn.Position = UDim2.new(0, 8, 0, (#SideNav:GetChildren() - 2) * 36 + 10)
+        NavBtn.BackgroundColor3 = Palette.MainBg
+        NavBtn.Text = "  " .. name
+        NavBtn.TextColor3 = Palette.TextMuted
+        NavBtn.Font = Enum.Font.GothamBold
+        NavBtn.TextSize = 10
+        NavBtn.TextXAlignment = Enum.TextXAlignment.Left
+        Instance.new("UICorner", NavBtn).CornerRadius = UDim.new(0, 6)
+        local NavStroke = Instance.new("UIStroke", NavBtn)
+        NavStroke.Color = Palette.ButtonBg
+
+        NavBtn.MouseButton1Click:Connect(function()
+            for _, pg in pairs(TabPages) do pg.Visible = false end
+            for _, btn in ipairs(SideNav:GetChildren()) do 
+                if btn:IsA("TextButton") then 
+                    btn.TextColor3 = Palette.TextMuted 
+                    btn.BackgroundColor3 = Palette.MainBg
+                    btn:FindFirstChildOfClass("UIStroke").Color = Palette.ButtonBg
+                end 
+            end
+            Page.Visible = true
+            NavBtn.TextColor3 = Palette.NeonCyan
+            NavBtn.BackgroundColor3 = Palette.ButtonBg
+            NavStroke.Color = Palette.NeonCyan
+        end)
+
+        if CurrentTab == nil then
+            CurrentTab = name
+            Page.Visible = true
+            NavBtn.TextColor3 = Palette.NeonCyan
+            NavBtn.BackgroundColor3 = Palette.ButtonBg
+            NavStroke.Color = Palette.NeonCyan
+        end
+        return Page
+    end
+
+    local function AddToggle(page, text, startState, callback)
+        local Frame = Instance.new("Frame", page)
+        Frame.Size = UDim2.new(1, -8, 0, 38)
+        Frame.BackgroundColor3 = Palette.PanelBg
+        Instance.new("UICorner", Frame).CornerRadius = UDim.new(0, 6)
+        local FrameStroke = Instance.new("UIStroke", Frame)
+        FrameStroke.Color = startState and Palette.NeonCyan or Palette.ButtonBg
+
+        local Lbl = Instance.new("TextLabel", Frame)
+        Lbl.Size = UDim2.new(1, -70, 1, 0)
+        Lbl.Position = UDim2.new(0, 12, 0, 0)
+        Lbl.BackgroundTransparency = 1
+        Lbl.Text = text
+        Lbl.TextColor3 = Palette.TextLight
+        Lbl.Font = Enum.Font.GothamMedium
+        Lbl.TextSize = 11
+        Lbl.TextXAlignment = Enum.TextXAlignment.Left
+
+        local Btn = Instance.new("TextButton", Frame)
+        Btn.Size = UDim2.new(0, 36, 0, 18)
+        Btn.Position = UDim2.new(1, -48, 0.5, -9)
+        Btn.BackgroundColor3 = startState and Palette.NeonCyan or Palette.MainBg
+        Btn.Text = ""
+        Instance.new("UICorner", Btn).CornerRadius = UDim.new(0, 9)
+        local Stroke = Instance.new("UIStroke", Btn)
+        Stroke.Color = startState and Palette.NeonCyan or Palette.ButtonBg
+
+        local InnerDot = Instance.new("Frame", Btn)
+        InnerDot.Size = UDim2.new(0, 12, 0, 12)
+        InnerDot.Position = startState and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6)
+        InnerDot.BackgroundColor3 = startState and Palette.MainBg or Palette.TextMuted
+        Instance.new("UICorner", InnerDot).CornerRadius = UDim.new(1, 0)
+
+        local active = startState
+        Btn.MouseButton1Click:Connect(function()
+            active = not active
+            if active then
+                TweenService:Create(InnerDot, TweenInfo.new(0.15), {Position = UDim2.new(1, -15, 0.5, -6), BackgroundColor3 = Palette.MainBg}):Play()
+                TweenService:Create(Btn, TweenInfo.new(0.15), {BackgroundColor3 = Palette.NeonCyan}):Play()
+                FrameStroke.Co
